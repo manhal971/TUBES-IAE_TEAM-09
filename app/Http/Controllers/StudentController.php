@@ -5,9 +5,6 @@ namespace App\Http\Controllers;
 use App\Models\Student;
 use Illuminate\Http\Request;
 use OpenApi\Attributes as OA;
-use App\Services\SSOService;
-use App\Services\SoapAuditService;
-use App\Services\RabbitMQService;
 
 #[OA\Tag(
     name: "Students",
@@ -21,18 +18,17 @@ class StudentController extends Controller
         tags: ["Students"],
         security: [["ApiKeyAuth" => []]],
         responses: [
-            new OA\Response(
-                response: 200,
-                description: "Success"
-            )
+            new OA\Response(response: 200, description: "Success")
         ]
     )]
     public function index()
     {
         return response()->json([
-            'success' => true,
+            'status' => 'success',
+            'code' => 200,
+            'message' => 'List mahasiswa berhasil diambil',
             'data' => Student::all()
-        ]);
+        ], 200);
     }
 
     #[OA\Get(
@@ -59,15 +55,19 @@ class StudentController extends Controller
 
         if (!$student) {
             return response()->json([
-                'success' => false,
-                'message' => 'Mahasiswa tidak ditemukan'
+                'status' => 'error',
+                'code' => 404,
+                'message' => 'Mahasiswa tidak ditemukan',
+                'data' => null
             ], 404);
         }
 
         return response()->json([
-            'success' => true,
+            'status' => 'success',
+            'code' => 200,
+            'message' => 'Detail mahasiswa berhasil diambil',
             'data' => $student
-        ]);
+        ], 200);
     }
 
     #[OA\Post(
@@ -94,102 +94,65 @@ class StudentController extends Controller
             )
         ),
         responses: [
-            new OA\Response(
-                response: 200,
-                description: "Validation success"
-            ),
-            new OA\Response(
-                response: 404,
-                description: "Student not found"
-            )
+            new OA\Response(response: 200, description: "Validation success"),
+            new OA\Response(response: 400, description: "Validation failed"),
+            new OA\Response(response: 404, description: "Student not found")
         ]
     )]
     public function validateQuota(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'student_id' => 'required|integer',
             'requested_sks' => 'required|integer|min:1'
         ]);
 
-        $student = Student::find($request->student_id);
+        $student = Student::find($validated['student_id']);
 
         if (!$student) {
             return response()->json([
-                'success' => false,
-                'message' => 'Mahasiswa tidak ditemukan'
+                'status' => 'error',
+                'code' => 404,
+                'message' => 'Mahasiswa tidak ditemukan',
+                'data' => null
             ], 404);
+        }
+
+        if ($student->status !== 'AKTIF') {
+            return response()->json([
+                'status' => 'error',
+                'code' => 400,
+                'message' => 'Mahasiswa tidak aktif',
+                'data' => null
+            ], 400);
         }
 
         $remaining = $student->quota_sks - $student->used_sks;
 
-        $eligible = $request->requested_sks <= $remaining;
-
-        $auditData = [
-            "student_id" => $student->id,
-            "nim" => $student->nim,
-            "requested_sks" => $request->requested_sks,
-            "remaining_quota" => $remaining,
-            "eligible" => $eligible
-        ];
-
-        $soapStatus = "SUCCESS";
-        $rabbitStatus = "SUCCESS";
-
-        try {
-
-            $token = (new SSOService())->getToken();
-
-            (new SoapAuditService())->sendAudit(
-                $token,
-                $auditData
-            );
-
-            $rabbit = (new RabbitMQService())->publish(
-                $token,
-                [
-                    "message" => $auditData
+        if ($validated['requested_sks'] > $remaining) {
+            return response()->json([
+                'status' => 'error',
+                'code' => 400,
+                'message' => 'Kuota SKS tidak mencukupi',
+                'data' => [
+                    'student_id' => $student->id,
+                    'remaining_quota' => $remaining,
+                    'requested_sks' => $validated['requested_sks'],
+                    'eligible' => false
                 ]
-            );
-
-            if (isset($rabbit['status'])) {
-                $rabbitStatus = $rabbit['status'];
-            }
-
-        } catch (\Exception $e) {
-
-            $soapStatus = "FAILED";
-            $rabbitStatus = "FAILED";
-
+            ], 400);
         }
 
         return response()->json([
-            "success" => true,
-
-            "data" => [
-                "student_id" => $student->id,
-                "remaining_quota" => $remaining,
-                "requested_sks" => $request->requested_sks,
-                "eligible" => $eligible
-            ],
-
-            "integration" => [
-                "soap" => $soapStatus,
-                "rabbitmq" => $rabbitStatus
+            'status' => 'success',
+            'code' => 200,
+            'message' => 'Kuota SKS cukup',
+            'data' => [
+                'student_id' => $student->id,
+                'remaining_quota' => $remaining,
+                'requested_sks' => $validated['requested_sks'],
+                'eligible' => true
             ]
-        ]);
-        try {
-
-    // seluruh kode SSO SOAP Rabbit
-
-} catch (\Throwable $e) {
-
-    return response()->json([
-        'error' => $e->getMessage(),
-        'line' => $e->getLine(),
-        'file' => $e->getFile()
-    ], 500);
-
-}
+        ], 200);
     }
 }
 
